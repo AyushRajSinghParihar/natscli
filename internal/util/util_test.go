@@ -16,6 +16,7 @@ package util
 import (
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -309,5 +310,85 @@ func TestCompactStringsUnevenDepth(t *testing.T) {
 	expected := []string{"broker-0", "edge.broker-1", "broker-2"}
 	if !cmp.Equal(result, expected) {
 		t.Fatalf("Received %#v", result)
+	}
+}
+
+func TestRemoveReservedMetadata(t *testing.T) {
+	got := RemoveReservedMetadata(map[string]string{"_nats.ver": "2.15.3", "a": "1"})
+	if !cmp.Equal(got, map[string]string{"a": "1"}) {
+		t.Fatalf("invalid metadata: %v", got)
+	}
+
+	for _, metadata := range []map[string]string{nil, {}, {"_nats.ver": "2.15.3"}} {
+		if got := RemoveReservedMetadata(metadata); got != nil {
+			t.Fatalf("expected nil for %v got %v", metadata, got)
+		}
+	}
+}
+
+func TestEditMetadata(t *testing.T) {
+	tests := []struct {
+		name    string
+		current map[string]string
+		replace map[string]string
+		updates []string
+		want    map[string]string
+	}{
+		{"no change", map[string]string{"a": "1"}, nil, nil, map[string]string{"a": "1"}},
+		{"replace", map[string]string{"a": "1"}, map[string]string{"b": "2"}, nil, map[string]string{"b": "2"}},
+		{"add", map[string]string{"a": "1"}, nil, []string{"b=2"}, map[string]string{"a": "1", "b": "2"}},
+		{"add to unset metadata", nil, nil, []string{"a=1"}, map[string]string{"a": "1"}},
+		{"update", map[string]string{"a": "1", "b": "2"}, nil, []string{"a=3"}, map[string]string{"a": "3", "b": "2"}},
+		{"remove", map[string]string{"a": "1", "b": "2"}, nil, []string{"a-"}, map[string]string{"b": "2"}},
+		{"remove unknown", map[string]string{"a": "1"}, nil, []string{"b-"}, map[string]string{"a": "1"}},
+		{"add, update and remove", map[string]string{"a": "1", "b": "2"}, nil, []string{"a=3", "b-", "c=4"}, map[string]string{"a": "3", "c": "4"}},
+		{"value with separators", nil, nil, []string{"a=b=c-"}, map[string]string{"a": "b=c-"}},
+		{"empty value", nil, nil, []string{"a="}, map[string]string{"a": ""}},
+		{"key ending in a dash", map[string]string{"a-": "1"}, nil, []string{"a--"}, nil},
+		{"remove last key", map[string]string{"a": "1"}, nil, []string{"a-"}, nil},
+		{"remove from unset metadata", nil, nil, []string{"a-"}, nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(tc.current)
+
+			got, err := EditMetadata(tc.current, tc.replace, tc.replace != nil, tc.updates)
+			if err != nil {
+				t.Fatalf("edit failed: %v", err)
+			}
+			if !cmp.Equal(got, tc.want) {
+				t.Fatalf("expected %v got %v", tc.want, got)
+			}
+			if !cmp.Equal(tc.current, before) {
+				t.Fatalf("input was modified: %v", tc.current)
+			}
+		})
+	}
+}
+
+func TestEditMetadataInvalid(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace bool
+		updates []string
+		err     string
+	}{
+		{"no value", false, []string{"a"}, "invalid metadata update"},
+		{"empty", false, []string{""}, "invalid metadata update"},
+		{"empty key", false, []string{"=1"}, "invalid metadata update"},
+		{"remove empty key", false, []string{"-"}, "invalid metadata update"},
+		{"set then remove", false, []string{"a=1", "a-"}, "both set and remove"},
+		{"remove then set", false, []string{"a-", "a=1"}, "both set and remove"},
+		{"with replace", true, []string{"a=1"}, "--metadata and --metadata-update"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EditMetadata(map[string]string{"a": "0"}, map[string]string{"b": "1"}, tc.replace, tc.updates)
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("expected %q error, got %v", tc.err, err)
+			}
+		})
 	}
 }

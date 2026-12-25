@@ -51,6 +51,7 @@ type objCommand struct {
 	maxBucketSize       int64
 	maxBucketSizeString string
 	metadata            map[string]string
+	metadataUpdates     []string
 	chunkSize           uint32
 
 	description string
@@ -95,7 +96,12 @@ for an indefinite period or a per-bucket configured TTL.
 		}
 		f.Flag("tags", "Place the store on servers that has specific tags").IsSetByUser(&c.tagsIsSetByUser).StringsVar(&c.placementTags)
 		f.Flag("cluster", "Place the store on a specific cluster").IsSetByUser(&c.clusterIsSetByUser).StringVar(&c.placementCluster)
-		f.Flag("metadata", "Adds metadata to the bucket").IsSetByUser(&c.metadataIsSetByUser).PlaceHolder("META").StringMapVar(&c.metadata)
+		if edit {
+			f.Flag("metadata", "Replaces all metadata on the bucket").PlaceHolder("META").IsSetByUser(&c.metadataIsSetByUser).StringMapVar(&c.metadata)
+			f.Flag("metadata-update", "Adds, updates (key=value) or removes (key-) individual metadata keys on the bucket").PlaceHolder("META").StringsVar(&c.metadataUpdates)
+		} else {
+			f.Flag("metadata", "Adds metadata to the bucket").PlaceHolder("META").IsSetByUser(&c.metadataIsSetByUser).StringMapVar(&c.metadata)
+		}
 		f.Flag("compress", "Compress the bucket data").IsSetByUser(&c.compressionIsSetByUser).BoolVar(&c.compression)
 	}
 
@@ -773,8 +779,9 @@ func (c *objCommand) editAction(_ *fisk.ParseContext) error {
 	if c.maxBucketSizeIsSetByUser {
 		update.MaxBytes = c.maxBucketSize
 	}
-	if c.metadataIsSetByUser {
-		update.Metadata = c.metadata
+	update.Metadata, err = iu.EditMetadata(update.Metadata, c.metadata, c.metadataIsSetByUser, c.metadataUpdates)
+	if err != nil {
+		return err
 	}
 	if c.compressionIsSetByUser {
 		update.Compression = c.compression

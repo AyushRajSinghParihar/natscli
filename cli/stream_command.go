@@ -126,6 +126,7 @@ type streamCmd struct {
 	showStateOnly          bool
 	metadata               map[string]string
 	metadataIsSet          bool
+	metadataUpdates        []string
 	compression            string
 	compressionSet         bool
 	firstSeq               uint64
@@ -236,7 +237,12 @@ func (c *streamCmd) configFlags(f *fisk.CmdClause, edit bool) {
 	if edit {
 		f.Flag("no-transform", "Removes current subject transform configuration").UnNegatableBoolVar(&c.noSubjectTransform)
 	}
-	f.Flag("metadata", "Adds metadata to the stream").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+	if edit {
+		f.Flag("metadata", "Replaces all metadata on the stream").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+		f.Flag("metadata-update", "Adds, updates (key=value) or removes (key-) individual metadata keys on the stream").PlaceHolder("META").StringsVar(&c.metadataUpdates)
+	} else {
+		f.Flag("metadata", "Adds metadata to the stream").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+	}
 	f.Flag("republish-source", "Republish messages to --republish-destination").PlaceHolder("SOURCE").StringVar(&c.repubSource)
 	f.Flag("republish-destination", "Republish destination for messages in --republish-source").PlaceHolder("DEST").StringVar(&c.repubDest)
 	f.Flag("republish-headers", "Republish only message headers, no bodies").UnNegatableBoolVar(&c.repubHeadersOnly)
@@ -1819,8 +1825,9 @@ func (c *streamCmd) copyAndEditStream(cfg api.StreamConfig) (api.StreamConfig, e
 		cfg.DiscardNewPer = c.discardPerSubj
 	}
 
-	if c.metadataIsSet {
-		cfg.Metadata = c.metadata
+	cfg.Metadata, err = iu.EditMetadata(cfg.Metadata, c.metadata, c.metadataIsSet, c.metadataUpdates)
+	if err != nil {
+		return cfg, err
 	}
 
 	if c.compressionSet {

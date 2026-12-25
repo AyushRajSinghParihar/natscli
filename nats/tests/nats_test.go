@@ -36,6 +36,8 @@ import (
 	"github.com/nats-io/jsm.go/api"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	iu "github.com/nats-io/natscli/internal/util"
 )
 
 var (
@@ -1088,4 +1090,127 @@ func TestCLIMessageRm(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Setenv("TESTING", "true")
 	m.Run()
+}
+
+func TestCLIMetadataUpdate(t *testing.T) {
+	metadata := map[string]string{"env": "dev", "owner": "team-a", "legacy": "yes"}
+
+	tests := []struct {
+		name   string
+		cmd    string
+		diffs  bool // the command shows a diff and skips the update when nothing changed
+		create func(t *testing.T, nc *nats.Conn, mgr *jsm.Manager)
+		load   func(mgr *jsm.Manager) (map[string]string, error)
+	}{
+		{
+			name:  "stream",
+			cmd:   "stream edit ORDERS -f",
+			diffs: true,
+			create: func(t *testing.T, _ *nats.Conn, mgr *jsm.Manager) {
+				_, err := mgr.NewStream("ORDERS", jsm.Subjects("ORDERS.*"), jsm.StreamMetadata(metadata))
+				checkErr(t, err, "could not create stream: %v", err)
+			},
+			load: func(mgr *jsm.Manager) (map[string]string, error) {
+				s, err := mgr.LoadStream("ORDERS")
+				if err != nil {
+					return nil, err
+				}
+				return s.Metadata(), nil
+			},
+		},
+		{
+			name:  "consumer",
+			cmd:   "consumer edit ORDERS NEW -f",
+			diffs: true,
+			create: func(t *testing.T, _ *nats.Conn, mgr *jsm.Manager) {
+				_, err := mgr.NewStream("ORDERS", jsm.Subjects("ORDERS.*"))
+				checkErr(t, err, "could not create stream: %v", err)
+				_, err = mgr.NewConsumer("ORDERS", jsm.DurableName("NEW"), jsm.ConsumerMetadata(metadata))
+				checkErr(t, err, "could not create consumer: %v", err)
+			},
+			load: func(mgr *jsm.Manager) (map[string]string, error) {
+				c, err := mgr.LoadConsumer("ORDERS", "NEW")
+				if err != nil {
+					return nil, err
+				}
+				return c.Metadata(), nil
+			},
+		},
+		{
+			name: "kv",
+			cmd:  "kv edit T",
+			create: func(t *testing.T, nc *nats.Conn, _ *jsm.Manager) {
+				createTestJSBucket(t, nc, &jetstream.KeyValueConfig{Bucket: "T", Metadata: metadata})
+			},
+			load: func(mgr *jsm.Manager) (map[string]string, error) {
+				s, err := mgr.LoadStream("KV_T")
+				if err != nil {
+					return nil, err
+				}
+				return s.Metadata(), nil
+			},
+		},
+		{
+			name: "object",
+			cmd:  "object edit T",
+			create: func(t *testing.T, nc *nats.Conn, _ *jsm.Manager) {
+				js, err := jetstream.New(nc)
+				checkErr(t, err, "could not create jetstream context: %v", err)
+				_, err = js.CreateObjectStore(context.Background(), jetstream.ObjectStoreConfig{Bucket: "T", Metadata: metadata})
+				checkErr(t, err, "could not create bucket: %v", err)
+			},
+			load: func(mgr *jsm.Manager) (map[string]string, error) {
+				s, err := mgr.LoadStream("OBJ_T")
+				if err != nil {
+					return nil, err
+				}
+				return s.Metadata(), nil
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			withJSServer(t, func(t *testing.T, srv *server.Server, nc *nats.Conn, mgr *jsm.Manager) error {
+				tc.create(t, nc, mgr)
+				edit := fmt.Sprintf("--server='%s' %s", srv.ClientURL(), tc.cmd)
+
+				expect := func(want map[string]string) {
+					t.Helper()
+
+					got, err := tc.load(mgr)
+					checkErr(t, err, "could not load metadata: %v", err)
+					if got = iu.RemoveReservedMetadata(got); !cmp.Equal(got, want) {
+						t.Fatalf("expected metadata %v got %v", want, got)
+					}
+				}
+
+				runNatsCli(t, edit, "--metadata-update env=prod --metadata-update region=eu --metadata-update legacy-")
+				expect(map[string]string{"env": "prod", "owner": "team-a", "region": "eu"})
+
+				runNatsCli(t, edit, "--metadata-update env=prod --metadata-update unknown-")
+				expect(map[string]string{"env": "prod", "owner": "team-a", "region": "eu"})
+
+				err := runNatsCliWithError(t, edit, "--metadata env=test --metadata-update owner-")
+				if err == nil || !strings.Contains(err.Error(), "--metadata and --metadata-update") {
+					t.Fatalf("expected mutually exclusive flags error, got %v", err)
+				}
+				expect(map[string]string{"env": "prod", "owner": "team-a", "region": "eu"})
+
+				runNatsCli(t, edit, "--metadata env=test")
+				expect(map[string]string{"env": "test"})
+
+				runNatsCli(t, edit, "--metadata-update env-")
+				expect(nil)
+
+				output := runNatsCli(t, edit, "--metadata-update unknown-")
+				if tc.diffs && !strings.Contains(string(output), "No difference in configuration") {
+					t.Fatalf("expected no difference, got: %s", output)
+				}
+				expect(nil)
+
+				return nil
+			})
+		})
+	}
 }

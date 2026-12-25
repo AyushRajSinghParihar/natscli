@@ -85,6 +85,7 @@ type kvCommand struct {
 	sourceSet               bool
 	metadataIsSet           bool
 	metadata                map[string]string
+	metadataUpdates         []string
 	noMirror                bool
 }
 
@@ -115,7 +116,12 @@ for an indefinite period or a per-bucket configured TTL.
 		f.Flag("tags", "Place the bucket on servers that has specific tags").IsSetByUser(&c.tagsSet).StringsVar(&c.placementTags)
 		f.Flag("cluster", "Place the bucket on a specific cluster").IsSetByUser(&c.clusterSet).StringVar(&c.placementCluster)
 		f.Flag("compress", "Compress the bucket data").IsSetByUser(&c.compressSet).BoolVar(&c.compression)
-		f.Flag("metadata", "Adds metadata to the stream").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+		if edit {
+			f.Flag("metadata", "Replaces all metadata on the bucket").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+			f.Flag("metadata-update", "Adds, updates (key=value) or removes (key-) individual metadata keys on the bucket").PlaceHolder("META").StringsVar(&c.metadataUpdates)
+		} else {
+			f.Flag("metadata", "Adds metadata to the bucket").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+		}
 		f.Flag("republish-source", "Republish messages to --republish-destination").IsSetByUser(&c.republishSourceSet).PlaceHolder("SRC").StringVar(&c.repubSource)
 		f.Flag("republish-destination", "Republish destination for messages in --republish-source").IsSetByUser(&c.republishDestinationSet).PlaceHolder("DEST").StringVar(&c.repubDest)
 		f.Flag("republish-headers", "Republish only message headers, no bodies").IsSetByUser(&c.republishHeadersSet).UnNegatableBoolVar(&c.repubHeadersOnly)
@@ -639,8 +645,9 @@ func (c *kvCommand) editAction(_ *fisk.ParseContext) error {
 		cfg.Replicas = int(c.replicas)
 	}
 
-	if c.metadataIsSet {
-		cfg.Metadata = c.metadata
+	cfg.Metadata, err = iu.EditMetadata(cfg.Metadata, c.metadata, c.metadataIsSet, c.metadataUpdates)
+	if err != nil {
+		return err
 	}
 
 	var placement *jetstream.Placement

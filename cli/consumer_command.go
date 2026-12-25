@@ -102,6 +102,7 @@ type consumerCmd struct {
 	fcSet               bool
 	metadataIsSet       bool
 	metadata            map[string]string
+	metadataUpdates     []string
 	pauseUntil          string
 
 	dryRun             bool
@@ -182,7 +183,12 @@ func configureConsumerCommand(app commandHost) {
 			f.Flag("memory", "Force the consumer state to be stored in memory rather than inherit from the stream").UnNegatableBoolVar(&c.memory)
 		}
 		f.Flag("replicas", "Sets a custom replica count rather than inherit from the stream").IntVar(&c.replicas)
-		f.Flag("metadata", "Adds metadata to the consumer").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+		if edit {
+			f.Flag("metadata", "Replaces all metadata on the consumer").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+			f.Flag("metadata-update", "Adds, updates (key=value) or removes (key-) individual metadata keys on the consumer").PlaceHolder("META").StringsVar(&c.metadataUpdates)
+		} else {
+			f.Flag("metadata", "Adds metadata to the consumer").PlaceHolder("META").IsSetByUser(&c.metadataIsSet).StringMapVar(&c.metadata)
+		}
 		if !edit {
 			f.Flag("pause", fmt.Sprintf("Pause the consumer for a duration after start or until a specific timestamp (eg %s)", time.Now().Format(time.DateTime))).StringVar(&c.pauseUntil)
 			f.Flag("pinned-groups", "Create a Pinned Client consumer based on these groups").PlaceHolder("GROUPS").StringsVar(&c.pinnedGroups)
@@ -1002,8 +1008,9 @@ func (c *consumerCmd) copyAndEditConsumer(cfg api.ConsumerConfig) (*api.Consumer
 		cfg.Replicas = c.replicas
 	}
 
-	if c.metadataIsSet {
-		cfg.Metadata = c.metadata
+	cfg.Metadata, err = iu.EditMetadata(cfg.Metadata, c.metadata, c.metadataIsSet, c.metadataUpdates)
+	if err != nil {
+		return &api.ConsumerConfig{}, err
 	}
 
 	return &cfg, nil

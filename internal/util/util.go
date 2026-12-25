@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -44,9 +45,67 @@ import (
 	terminal "golang.org/x/term"
 )
 
-// RemoveReservedMetadata returns a new version of metadata with reserved keys starting with _nats. removed
+// RemoveReservedMetadata returns a new version of metadata with reserved keys starting with _nats. removed, nil when no
+// other keys are set so that it compares equal to unset metadata
 func RemoveReservedMetadata(metadata map[string]string) map[string]string {
-	return jsm.FilterServerMetadata(metadata)
+	res := jsm.FilterServerMetadata(metadata)
+	if len(res) == 0 {
+		return nil
+	}
+
+	return res
+}
+
+// EditMetadata returns the metadata that results from the --metadata and --metadata-update flags of an edit command.
+//
+// When replace is set the result is replacement, else each update is applied to a copy of current: key=value adds or
+// updates a key and key- removes one, removing an unknown key is not an error. The result is nil when no keys remain.
+func EditMetadata(current map[string]string, replacement map[string]string, replace bool, updates []string) (map[string]string, error) {
+	switch {
+	case replace && len(updates) > 0:
+		return nil, errors.New("--metadata and --metadata-update can not be used together")
+	case replace:
+		return replacement, nil
+	case len(updates) == 0:
+		return current, nil
+	}
+
+	set := map[string]string{}
+	remove := map[string]struct{}{}
+
+	for _, update := range updates {
+		key, value, isSet := strings.Cut(update, "=")
+		if !isSet {
+			var isRemove bool
+			key, isRemove = strings.CutSuffix(update, "-")
+			if !isRemove {
+				return nil, fmt.Errorf("invalid metadata update %q, expected key=value or key-", update)
+			}
+			remove[key] = struct{}{}
+		} else {
+			set[key] = value
+		}
+
+		if key == "" {
+			return nil, fmt.Errorf("invalid metadata update %q, the key can not be empty", update)
+		}
+	}
+
+	res := map[string]string{}
+	maps.Copy(res, current)
+	for key := range remove {
+		if _, ok := set[key]; ok {
+			return nil, fmt.Errorf("metadata key %q can not be both set and removed", key)
+		}
+		delete(res, key)
+	}
+	maps.Copy(res, set)
+
+	if len(res) == 0 {
+		return nil, nil
+	}
+
+	return res, nil
 }
 
 // RequireAPILevel asserts if the meta leader supports api level lvl
